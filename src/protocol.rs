@@ -91,34 +91,6 @@ impl Hello {
 }
 
 impl Tray {
-    /// Keep accepting the old positional locale. Custom labels are supplied
-    /// already localized, so the helper never chooses client-specific actions.
-    pub fn from_cli(host: &str, options: &[String]) -> Result<Self> {
-        let options = match options {
-            [locale, rest @ ..] if !locale.starts_with("--") => rest,
-            other => other,
-        };
-        let tray: Self = match options {
-            [] => Self {
-                tooltip: host.into(),
-                menu: vec![Item {
-                    id: "open".into(),
-                    label: host.into(),
-                    args: vec![],
-                }],
-                double_click: "open".into(),
-                on_core_exit: Some("open".into()),
-                icon: None,
-            },
-            [flag, json] if flag == "--tray-json" && json.len() <= LIMIT => {
-                serde_json::from_str(json)?
-            }
-            _ => anyhow::bail!("expected [LANG] [--tray-json JSON]"),
-        };
-        tray.validate()?;
-        Ok(tray)
-    }
-
     fn validate(&self) -> Result<()> {
         let t = self;
         ensure!(
@@ -246,33 +218,12 @@ mod tests {
         assert!(req.verify("key", "challenge").is_err());
     }
     #[test]
-    fn legacy_defaults_follow_the_host() {
-        for args in [vec![], vec!["fr-FR".to_owned()]] {
-            let tray = Tray::from_cli("Example Client", &args).unwrap();
-            assert_eq!(tray.tooltip, "Example Client");
-            assert_eq!(tray.menu.len(), 1);
-            assert_eq!(tray.menu[0].label, tray.tooltip);
-            assert_eq!(tray.double_click, tray.menu[0].id);
-            assert!(tray.menu[0].args.is_empty());
-            assert_eq!(tray.on_core_exit.as_deref(), Some("open"));
-        }
-    }
-
-    #[test]
-    fn legacy_uses_the_same_menu_validation_as_serve() {
-        let mut t = config()["tray"].clone();
-        t["menu"][0]["args"] = json!(["--view=details"]);
-        let parse = |t: &Value| Tray::from_cli("App", &["--tray-json".into(), t.to_string()]);
-        let tray = parse(&t).unwrap();
-        assert_eq!(tray.menu[0].args, ["--view=details"]);
-        assert_eq!(tray.menu[0].label, "启动");
-        assert!(tray.on_core_exit.is_none());
-        t["menu"][0]["program"] = json!("other.exe");
-        assert!(parse(&t).is_err());
-        t["menu"][0].as_object_mut().unwrap().remove("program");
-        t["tooltip"] = json!("🦀".repeat(64));
-        assert!(parse(&t).is_err());
-        assert!(Tray::from_cli("App", &["--tray-json".into()]).is_err());
+    fn tray_length_limits_are_in_utf16_units() {
+        let mut v = config();
+        v["tray"]["tooltip"] = json!("🦀".repeat(64));
+        assert!(validate(v.clone()).is_err());
+        v["tray"]["tooltip"] = json!("🦀".repeat(63));
+        assert!(validate(v).is_ok());
     }
 
     fn config() -> Value {

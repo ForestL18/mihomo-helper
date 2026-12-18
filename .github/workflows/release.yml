@@ -89,8 +89,17 @@ jobs:
       - name: Publish tested binaries
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_CREATED: ${{ github.event.created }}
         run: |
           test "$(sed -n 's/^version = "\(.*\)"$/v\1/p' Cargo.toml)" = "$GITHUB_REF_NAME"
           (cd dist && sha256sum -c SHA256SUMS)
           awk 'NR > 1 && /^## / { exit } { print }' CHANGELOG.md > RELEASE.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "mihomo-helper $GITHUB_REF_NAME" --notes-file RELEASE.md dist/*
+          # A moved tag can already have a release. Keep its URL and replace only our assets.
+          test "$(git ls-remote origin "$GITHUB_REF" "$GITHUB_REF^{}" | tail -1 | cut -f1)" = "$GITHUB_SHA"
+          if [[ "$TAG_CREATED" == false ]] && gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.exe --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file RELEASE.md
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "mihomo-helper $GITHUB_REF_NAME" --notes-file RELEASE.md dist/*
+          fi

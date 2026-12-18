@@ -40,40 +40,18 @@ await clearPrivateSession()
 
 示例面向打包后的应用。不要将不受信任的配置、订阅内容或 URL 直接用作宿主命令行参数。菜单只唤起同一宿主，不启动 shell。使用普通用户权限，保护安装目录免遭替换。路径和进程时间检查无法证明文件签名。
 
-### 升级旧客户端
+## 命令行接口
 
-从 0.2.1 起，四个旧命令可由不同客户端直接调用。旧的语言参数仍可传入。默认托盘只显示宿主程序名，双击、选择菜单项或内核退出时以空参数唤起宿主。需要特定页面或翻译时，由宿主通过 `--tray-json` 提供菜单。仅替换可执行文件会失去原有的专用快捷菜单。
-
-下例复用新版协议的 `tray` 对象。以独立参数传递 JSON，避免 shell 转义。监测 `ready`、应用退出和标记文件删除的流程保持不变。
-
-```js
-const menu = {
-  tooltip: 'Example Client',
-  doubleClick: 'open',
-  onCoreExit: 'open',
-  menu: [
-    { id: 'open', label: '打开', args: [] },
-    { id: 'connections', label: '连接', args: ['--page=connections'] }
-  ]
-}
-const child = spawn(helperPath, [
-  'tray', String(pid), stamp, markerPath, '--tray-json', JSON.stringify(menu)
-], { detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-```
-
-旧接口仅适合迁移，单行回执不提供新协议的双向确认和重连能力。需要这些能力时使用 `serve`。
+本次重新发布的 v0.2.1 仅支持协议 v1。宿主通过 `serve` 提交菜单配置，使用经过认证的 `status` 和 `release` 请求查询状态和收回托盘。关闭托盘不会终止内核。如需管理宿主的工作集，请在宿主内处理。
 
 | 命令 | 用途 |
 | --- | --- |
 | `serve` | 从 stdin 读取协议 v1 配置，创建原生托盘 |
 | `inspect PID` | 校验宿主安装目录中的内核，输出 16 位十六进制创建时间 |
 | `stop-core PID STAMP` | 校验同一进程后强制终止，最多等待 5 秒 |
-| `trim` | 请求 Windows 收缩直接父进程工作集 |
-| `identify PID`、`stop PID STAMP` | 分别与 `inspect`、`stop-core` 使用相同的宿主目录和进程身份校验 |
-| `tray PID STAMP MARKER [LANG] [--tray-json JSON]` | 支持默认或自定义托盘，输出单行 `ready`，删除标记文件收回托盘 |
 | `--version` | 打印版本 |
 
-退出码为 0 表示成功。2 表示参数错误，3 表示打开进程失败，4 表示旧命令身份或路径校验失败，5 表示停止失败，6 表示其他初始化、协议或托盘错误。优先通过 Mihomo 自身的退出机制正常关闭，强制停止仅用于明确的停止操作。
+退出码为 0 表示成功。2 表示参数错误，3 表示打开进程失败，4 表示内核身份或路径校验失败，5 表示停止失败，6 表示其他初始化、协议或托盘错误。优先通过 Mihomo 自身的退出机制正常关闭，强制停止仅用于明确的停止操作。
 
 ## 构建与验证
 

@@ -93,7 +93,7 @@ impl Process {
         }
     }
 
-    pub fn parent(extra: u32) -> Result<Self> {
+    pub fn parent() -> Result<Self> {
         unsafe {
             let snapshot = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
             let mut e = PROCESSENTRY32W {
@@ -104,7 +104,7 @@ impl Process {
             while e.th32ProcessID != std::process::id() {
                 check(Process32NextW(snapshot.as_raw_handle(), &mut e))?;
             }
-            let p = Self::open(e.th32ParentProcessID, extra)?;
+            let p = Self::open(e.th32ParentProcessID, 0)?;
             ensure!(p.stamp <= stamp(GetCurrentProcess())?, "stale parent PID");
             Ok(p)
         }
@@ -115,7 +115,17 @@ impl Process {
     }
 
     pub fn core(identity: &Core, stop: bool, host: &Process) -> Result<Self> {
-        let p = Self::open(identity.pid, if stop { PROCESS_TERMINATE } else { 0 })?;
+        let p = Self::open_core(identity.pid, stop, host)?;
+        ensure!(identity.stamp == p.stamp, "core stamp mismatch");
+        Ok(p)
+    }
+
+    pub fn inspect(pid: u32, host: &Process) -> Result<Self> {
+        Self::open_core(pid, false, host)
+    }
+
+    fn open_core(pid: u32, stop: bool, host: &Process) -> Result<Self> {
+        let p = Self::open(pid, if stop { PROCESS_TERMINATE } else { 0 })?;
         let dir = host.path.parent().context(Exit(4))?.canonicalize()?;
         let path = p.path.canonicalize()?;
         let name = path
@@ -130,10 +140,6 @@ impl Process {
         ensure!(
             dir.parent().is_some() && path.starts_with(&dir),
             "core outside application directory"
-        );
-        ensure!(
-            identity.stamp.is_empty() || identity.stamp == p.stamp,
-            "core stamp mismatch"
         );
         Ok(p)
     }

@@ -1,5 +1,4 @@
 mod ipc;
-mod legacy;
 mod process;
 mod tray;
 
@@ -16,10 +15,7 @@ use std::{
     ptr::null_mut,
     time::Duration,
 };
-use windows_sys::Win32::{
-    Foundation::*,
-    System::{ProcessStatus::K32EmptyWorkingSet, Threading::*},
-};
+use windows_sys::Win32::{Foundation::*, System::Threading::*};
 
 #[derive(Debug)]
 pub struct Exit(pub i32);
@@ -53,40 +49,37 @@ pub fn run() -> Result<()> {
             println!("mihomo-helper {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        ("trim", 1) => {
-            let parent =
-                Process::parent(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION).context(Exit(3))?;
-            return unsafe {
-                check(K32EmptyWorkingSet(parent.handle.as_raw_handle())).context(Exit(4))
-            };
-        }
         ("serve", 1) => {
-            let host = Process::parent(0)?;
+            let host = Process::parent()?;
             let hello = ipc::hello()?;
             hello.validate()?;
             let core = Process::core(&hello.core, false, &host)?;
-            return tray::run(host, core, tray::Handoff::Protocol(&hello));
+            return tray::run(host, core, &hello);
         }
-        ("identify" | "inspect", 2) | ("stop" | "stop-core", 3) | ("tray", 4..=7) => (),
+        ("inspect", 2) | ("stop-core", 3) => (),
         _ => bail!(Exit(2)),
     }
-    let identity = Core {
-        pid: a[1].parse().context(Exit(2))?,
-        stamp: a.get(2).cloned().unwrap_or_default(),
-    };
-    if a.len() > 2 && identity.stamp.len() != 16 {
-        bail!(Exit(4))
+    let pid = a[1].parse().context(Exit(2))?;
+    let host = Process::parent()?;
+    let core = match a.get(2) {
+        Some(stamp) => Process::core(
+            &Core {
+                pid,
+                stamp: stamp.clone(),
+            },
+            true,
+            &host,
+        ),
+        None => Process::inspect(pid, &host),
     }
-    let host = Process::parent(0)?;
-    let stop = matches!(cmd, "stop" | "stop-core");
-    let core = Process::core(&identity, stop, &host).map_err(|e| {
+    .map_err(|e| {
         if e.is::<Exit>() {
             e
         } else {
             e.context(Exit(4))
         }
     })?;
-    if stop {
+    if cmd == "stop-core" {
         let h = core.handle.as_raw_handle();
         unsafe {
             check(TerminateProcess(h, 0)).context(Exit(5))?;
@@ -94,11 +87,6 @@ pub fn run() -> Result<()> {
                 bail!(Exit(5))
             }
         }
-    } else if cmd == "tray" {
-        let name = host.path.file_stem().context(Exit(4))?.to_string_lossy();
-        let config = Tray::from_cli(&name, &a[4..]).context(Exit(2))?;
-        let marker = legacy::Watch::new(Path::new(&a[3]))?;
-        tray::run(host, core, tray::Handoff::Marker(&config, marker))?;
     } else {
         println!("{}", core.stamp);
     }

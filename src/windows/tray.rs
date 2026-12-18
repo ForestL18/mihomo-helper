@@ -165,35 +165,16 @@ fn launch_id(app: &Path, t: &Tray, id: &str) {
     }
 }
 
-pub enum Handoff<'a> {
-    Protocol(&'a Hello),
-    Marker(&'a Tray, legacy::Watch),
-}
-
-pub fn run(host: Process, core: Process, handoff: Handoff<'_>) -> Result<()> {
+pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
     let app = host.path.as_path();
-    let (tray, watch, session) = match handoff {
-        Handoff::Protocol(h) => {
-            let control = ipc::listen(&h.app_id, h.session_id.clone(), host.path.clone())?;
-            (&h.tray, None, Some((h, control)))
-        }
-        Handoff::Marker(t, watch) => (t, Some(watch), None),
-    };
+    let tray = &h.tray;
+    let control = ipc::listen(&h.app_id, h.session_id.clone(), host.path.clone())?;
     let win = Window::create(tray, app)?;
     let mut active = false;
     let mut commit: Option<(ipc::Signal, std::sync::mpsc::Receiver<Result<Request>>)> = None;
     let mut deadline = Instant::now() + Duration::from_secs(5);
+    let mut handles = vec![core.handle.as_raw_handle(), control.signal.raw()];
     loop {
-        let mut handles = vec![core.handle.as_raw_handle()];
-        if let Some(w) = &watch {
-            handles.push(w.handle)
-        }
-        if let Some((_, c)) = &session {
-            handles.push(c.signal.raw())
-        }
-        if let Some((event, _)) = &commit {
-            handles.push(event.raw())
-        }
         let ms = if active {
             INFINITE
         } else {
@@ -216,7 +197,7 @@ pub fn run(host: Process, core: Process, handoff: Handoff<'_>) -> Result<()> {
             "handoff timeout or wait failure"
         );
         if result == 0 {
-            if active && watch.as_ref().is_none_or(|w| w.present()) {
+            if active {
                 if let Some(id) = &tray.on_core_exit {
                     launch_id(app, tray, id)
                 }
@@ -224,28 +205,21 @@ pub fn run(host: Process, core: Process, handoff: Handoff<'_>) -> Result<()> {
             return Ok(());
         }
         if result == 1 {
-            if let Some(w) = &watch {
-                if w.changed()? {
-                    return Ok(());
-                }
-            } else if let Some((h, c)) = &session {
-                let action = c.requests.recv()?;
-                if active && action == Action::Release {
-                    drop(win);
-                    let (h, c) = session.unwrap();
-                    c.responses.send((ipc::reply(h, "released"), true))?;
-                    let _ = c.worker.join();
-                    return Ok(());
-                }
-                c.responses.send((
-                    ipc::reply(h, if active { "active" } else { "pending" }),
-                    false,
-                ))?;
+            let action = control.requests.recv()?;
+            if active && action == Action::Release {
+                drop(win);
+                control.responses.send((ipc::reply(h, "released"), true))?;
+                let _ = control.worker.join();
+                return Ok(());
             }
+            control.responses.send((
+                ipc::reply(h, if active { "active" } else { "pending" }),
+                false,
+            ))?;
             continue;
         }
         if result == 2 && commit.is_some() {
-            let (h, _) = session.as_ref().context("missing handoff session")?;
+            handles.pop();
             let (_, rx) = commit.take().unwrap();
             let request: Request = rx.recv()??;
             request.check(&h.session_id)?;
@@ -267,14 +241,11 @@ pub fn run(host: Process, core: Process, handoff: Handoff<'_>) -> Result<()> {
                 WM_QUIT => return Ok(()),
                 PROBE if !active && commit.is_none() => {
                     ensure!(host.alive() && core.alive(), "handoff process exited");
-                    if let Some((h, _)) = &session {
-                        commit = Some(ipc::commit()?);
-                        deadline = Instant::now() + Duration::from_secs(5);
-                        ipc::send(h, "ready")?;
-                    } else {
-                        println!("ready");
-                        active = true;
-                    }
+                    let (signal, receiver) = ipc::commit()?;
+                    handles.push(signal.raw());
+                    commit = Some((signal, receiver));
+                    deadline = Instant::now() + Duration::from_secs(5);
+                    ipc::send(h, "ready")?;
                 }
                 RESTORE => {
                     let _ = win.add();
