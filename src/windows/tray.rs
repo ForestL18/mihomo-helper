@@ -169,12 +169,26 @@ pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
     let app = host.path.as_path();
     let tray = &h.tray;
     let control = ipc::listen(&h.app_id, h.session_id.clone(), host.path.clone())?;
-    let win = Window::create(tray, app)?;
+    // Hidden sessions do not depend on Explorer or register a notification icon.
+    let win = if tray.hidden {
+        None
+    } else {
+        Some(Window::create(tray, app)?)
+    };
+    let mut probed = win.is_none();
     let mut active = false;
     let mut commit: Option<(ipc::Signal, std::sync::mpsc::Receiver<Result<Request>>)> = None;
     let mut deadline = Instant::now() + Duration::from_secs(5);
     let mut handles = vec![core.handle.as_raw_handle(), control.signal.raw()];
     loop {
+        if probed && !active && commit.is_none() {
+            ensure!(host.alive() && core.alive(), "handoff process exited");
+            let (signal, receiver) = ipc::commit()?;
+            handles.push(signal.raw());
+            commit = Some((signal, receiver));
+            deadline = Instant::now() + Duration::from_secs(5);
+            ipc::send(h, "ready")?;
+        }
         let ms = if active {
             INFINITE
         } else {
@@ -237,20 +251,13 @@ pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
             if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
                 continue;
             }
-            match msg.message {
-                WM_QUIT => return Ok(()),
-                PROBE if !active && commit.is_none() => {
-                    ensure!(host.alive() && core.alive(), "handoff process exited");
-                    let (signal, receiver) = ipc::commit()?;
-                    handles.push(signal.raw());
-                    commit = Some((signal, receiver));
-                    deadline = Instant::now() + Duration::from_secs(5);
-                    ipc::send(h, "ready")?;
-                }
-                RESTORE => {
+            match (msg.message, win.as_ref()) {
+                (WM_QUIT, _) => return Ok(()),
+                (PROBE, Some(_)) => probed = true,
+                (RESTORE, Some(win)) => {
                     let _ = win.add();
                 }
-                MOUSE if active => match msg.lParam as u32 {
+                (MOUSE, Some(win)) if active => match msg.lParam as u32 {
                     WM_LBUTTONDBLCLK => launch_id(app, tray, &tray.double_click),
                     WM_RBUTTONUP => {
                         if let Some(item) = win.choose().and_then(|i| tray.menu.get(i)) {

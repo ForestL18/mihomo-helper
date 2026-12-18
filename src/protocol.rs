@@ -23,6 +23,8 @@ pub struct Item {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Tray {
+    #[serde(default)]
+    pub hidden: bool,
     pub tooltip: String,
     pub menu: Vec<Item>,
     pub double_click: String,
@@ -233,6 +235,22 @@ mod tests {
     }
     fn validate(v: Value) -> Result<()> {
         serde_json::from_value::<Hello>(v)?.validate()
+    }
+    #[test]
+    fn hidden_is_opt_in_and_requires_a_boolean() {
+        let mut v = config();
+        assert!(
+            !serde_json::from_value::<Hello>(v.clone())
+                .unwrap()
+                .tray
+                .hidden
+        );
+        v["tray"]["hidden"] = json!(true);
+        let hello: Hello = serde_json::from_value(v.clone()).unwrap();
+        hello.validate().unwrap();
+        assert!(hello.tray.hidden);
+        v["tray"]["hidden"] = json!("true");
+        assert!(validate(v).is_err());
     }
     #[test]
     fn accepts_client_menu() {

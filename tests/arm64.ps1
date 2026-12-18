@@ -27,7 +27,7 @@ try {
 if ($available) {
     ./fixture/host.exe tests/windows.mjs
 } elseif ($code -eq -2147467259) {
-    Write-Host "::warning::Stock NIM_ADD failed with E_FAIL. ARM64 covers process controls and failed handoff only."
+    Write-Host "::warning::Stock NIM_ADD failed with E_FAIL. ARM64 covers hidden handoff, process controls and visible tray rollback."
     ./fixture/host.exe tests/windows.mjs --no-shell
 } else {
     throw "Unexpected Windows shell failure: $code"

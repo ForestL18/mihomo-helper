@@ -24,7 +24,7 @@ const timeout = setTimeout(() => {
 }, 45000)
 let child
 async function test() {
-  assert.equal(run('--version'), 'mihomo-helper 0.2.1')
+  assert.equal(run('--version'), 'mihomo-helper 0.2.2')
   const hello = prepare(helper, core.pid, id, tray)
   const stamp = run('inspect', pid)
   assert.equal(stamp, hello.core.stamp)
@@ -67,6 +67,18 @@ async function test() {
   })
   assert.equal(invalid.status, 6)
   console.log('generic identity, stop, install boundary and menu validation passed')
+  // A nonexistent icon must never be loaded in hidden mode, even with Explorer.
+  const hidden = await handoff(
+    helper,
+    prepare(helper, core.pid, id + '-hidden', { ...tray, hidden: true, icon: 'missing.ico' }),
+    async (pending) => {
+      await assert.rejects(control(pending, 'release'), /pending/)
+    },
+  )
+  await control(hidden, 'status')
+  await control(hidden, 'release')
+  assert.equal(run('inspect', pid), stamp)
+  console.log('hidden handoff and release preserved the original core')
   if (process.argv.includes('--no-shell')) {
     const result = spawnSync(helper, ['serve'], {
       input: JSON.stringify(hello) + '\n',
