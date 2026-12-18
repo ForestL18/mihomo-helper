@@ -6,6 +6,7 @@ use crate::protocol::*;
 use anyhow::{bail, ensure, Context, Result};
 use process::Process;
 use std::{
+    io::Write,
     mem::size_of,
     os::windows::{
         ffi::OsStrExt,
@@ -46,7 +47,11 @@ pub fn run() -> Result<()> {
     let cmd = a.first().context(Exit(2))?.as_str();
     match (cmd, a.len()) {
         ("--version", 1) => {
-            println!("mihomo-helper {}", env!("CARGO_PKG_VERSION"));
+            writeln!(
+                std::io::stdout(),
+                "mihomo-helper {}",
+                env!("CARGO_PKG_VERSION")
+            )?;
             return Ok(());
         }
         ("serve", 1) => {
@@ -60,6 +65,7 @@ pub fn run() -> Result<()> {
         _ => bail!(Exit(2)),
     }
     let pid = a[1].parse().context(Exit(2))?;
+    ensure!(pid != 0, Exit(2));
     let host = Process::parent()?;
     let core = match a.get(2) {
         Some(stamp) => Process::core(
@@ -73,7 +79,9 @@ pub fn run() -> Result<()> {
         None => Process::inspect(pid, &host),
     }
     .map_err(|e| {
-        if e.is::<Exit>() {
+        if Process::gone(pid) {
+            anyhow::Error::new(Exit(7))
+        } else if e.is::<Exit>() {
             e
         } else {
             e.context(Exit(4))
@@ -82,13 +90,19 @@ pub fn run() -> Result<()> {
     if cmd == "stop-core" {
         let h = core.handle.as_raw_handle();
         unsafe {
-            check(TerminateProcess(h, 0)).context(Exit(5))?;
+            if TerminateProcess(h, 0) == 0 {
+                let error = std::io::Error::last_os_error();
+                if WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                    bail!(Exit(7))
+                }
+                return Err(error).context(Exit(5));
+            }
             if WaitForSingleObject(h, 5000) != WAIT_OBJECT_0 {
                 bail!(Exit(5))
             }
         }
     } else {
-        println!("{}", core.stamp);
+        writeln!(std::io::stdout(), "{}", core.stamp)?;
     }
     Ok(())
 }

@@ -62,6 +62,19 @@ fn stamp(h: HANDLE) -> Result<String> {
 }
 
 impl Process {
+    // A denied OpenProcess(PROCESS_TERMINATE) says nothing about liveness.
+    // Only an absent PID or a signaled process is safe to forget.
+    pub fn gone(pid: u32) -> bool {
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return pid != 0 && GetLastError() == ERROR_INVALID_PARAMETER;
+            }
+            let handle = OwnedHandle::from_raw_handle(h);
+            WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0
+        }
+    }
+
     pub fn open(pid: u32, extra: u32) -> Result<Self> {
         unsafe {
             let handle = owned(OpenProcess(

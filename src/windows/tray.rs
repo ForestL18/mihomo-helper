@@ -1,6 +1,11 @@
 use super::*;
 use std::{
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc, Arc,
+    },
+    thread,
     time::Instant,
 };
 use windows_sys::Win32::{
@@ -166,7 +171,7 @@ fn launch(app: &Path, item: &Item) {
             .stderr(Stdio::null())
             .spawn()
         {
-            eprintln!("cannot open host: {e}");
+            let _ = writeln!(std::io::stderr(), "cannot open host: {e}");
         }
     }
 }
@@ -176,30 +181,123 @@ fn launch_id(app: &Path, t: &Tray, id: &str) {
     }
 }
 
+// TrackPopupMenu runs a nested message loop until the user makes a choice.
+// Keep all HWND/HMENU operations on this thread and all protocol waits off it.
+const PENDING: u8 = 0;
+const ACTIVE: u8 = 1;
+const CLOSING: u8 = 2;
+struct TrayUi {
+    hwnd: HWND,
+    state: Arc<AtomicU8>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl TrayUi {
+    fn start(tray: Tray, app: PathBuf) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::new(AtomicU8::new(PENDING));
+        let ui_state = state.clone();
+        let worker = thread::Builder::new().spawn(move || {
+            let win = match Window::create(&tray, &app) {
+                Ok(win) => win,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let mut msg = MSG::default();
+            while ui_state.load(Ordering::Acquire) != CLOSING {
+                unsafe {
+                    if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                        return;
+                    }
+                    match msg.message {
+                        PROBE => {
+                            if tx.send(Ok(win.icon.hWnd as usize)).is_err() {
+                                return;
+                            }
+                        }
+                        RESTORE => {
+                            let _ = win.add();
+                        }
+                        MOUSE if ui_state.load(Ordering::Acquire) == ACTIVE => {
+                            let item = match msg.lParam as u32 {
+                                WM_LBUTTONDBLCLK => {
+                                    tray.menu.iter().find(|i| i.id == tray.double_click)
+                                }
+                                WM_RBUTTONUP => win.choose().and_then(|i| tray.menu.get(i)),
+                                _ => None,
+                            };
+                            // A release or core exit may have cancelled an open menu.
+                            if let Some(item) = item {
+                                if ui_state.load(Ordering::Acquire) == ACTIVE {
+                                    launch(&app, item);
+                                }
+                            }
+                        }
+                        _ => {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                }
+            }
+        })?;
+        let hwnd = rx
+            .recv_timeout(Duration::from_secs(5))
+            .context("tray probe failed")?? as HWND;
+        Ok(Self {
+            hwnd,
+            state,
+            worker,
+        })
+    }
+
+    fn close(&self) -> Result<()> {
+        if self.state.swap(CLOSING, Ordering::AcqRel) != CLOSING && !self.worker.is_finished() {
+            unsafe {
+                // DefWindowProc cancels active menu tracking on WM_CANCELMODE.
+                // It also wakes GetMessage when there is no open menu.
+                PostMessageW(self.hwnd, WM_CANCELMODE, 0, 0);
+                ensure!(
+                    WaitForSingleObject(self.worker.as_raw_handle(), 1500) == WAIT_OBJECT_0,
+                    "tray shutdown timeout"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TrayUi {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
 pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
     let app = host.path.as_path();
     let tray = &h.tray;
     let control = ipc::listen(&h.app_id, h.session_id.clone(), host.path.clone())?;
+    let mut handles = vec![core.handle.as_raw_handle(), control.signal.raw()];
     // Hidden sessions do not depend on Explorer or register a notification icon.
-    let win = if tray.hidden {
+    let ui = if tray.hidden {
         None
     } else {
-        Some(Window::create(tray, app)?)
+        let ui = TrayUi::start(tray.clone(), host.path.clone())?;
+        handles.push(ui.worker.as_raw_handle());
+        Some(ui)
     };
-    let mut probed = win.is_none();
-    let mut active = false;
-    let mut commit: Option<(ipc::Signal, std::sync::mpsc::Receiver<Result<Request>>)> = None;
-    let mut deadline = Instant::now() + Duration::from_secs(5);
-    let mut handles = vec![core.handle.as_raw_handle(), control.signal.raw()];
+
+    ensure!(host.alive() && core.alive(), "handoff process exited");
+    let (signal, receiver) = ipc::commit()?;
+    let commit_index = handles.len() as u32;
+    handles.push(signal.raw());
+    let mut commit = Some((signal, receiver));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    ipc::send(h, "ready")?;
     loop {
-        if probed && !active && commit.is_none() {
-            ensure!(host.alive() && core.alive(), "handoff process exited");
-            let (signal, receiver) = ipc::commit()?;
-            handles.push(signal.raw());
-            commit = Some((signal, receiver));
-            deadline = Instant::now() + Duration::from_secs(5);
-            ipc::send(h, "ready")?;
-        }
+        let active = commit.is_none();
         let ms = if active {
             INFINITE
         } else {
@@ -208,20 +306,13 @@ pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
                 .as_millis() as u32
         };
         ensure!(ms > 0, "handoff timeout");
-        let result = unsafe {
-            MsgWaitForMultipleObjectsEx(
-                handles.len() as _,
-                handles.as_ptr(),
-                ms,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            )
-        };
+        let result = unsafe { WaitForMultipleObjects(handles.len() as _, handles.as_ptr(), 0, ms) };
         ensure!(
-            result <= handles.len() as u32,
+            result < handles.len() as u32,
             "handoff timeout or wait failure"
         );
         if result == 0 {
+            drop(ui);
             if active {
                 if let Some(id) = &tray.on_core_exit {
                     launch_id(app, tray, id)
@@ -232,7 +323,9 @@ pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
         if result == 1 {
             let action = control.requests.recv()?;
             if active && action == Action::Release {
-                drop(win);
+                if let Some(ui) = &ui {
+                    ui.close()?;
+                }
                 control.responses.send((ipc::reply(h, "released"), true))?;
                 let _ = control.worker.join();
                 return Ok(());
@@ -243,45 +336,19 @@ pub fn run(host: Process, core: Process, h: &Hello) -> Result<()> {
             ))?;
             continue;
         }
-        if result == 2 && commit.is_some() {
-            handles.pop();
-            let (_, rx) = commit.take().unwrap();
-            let request: Request = rx.recv()??;
-            request.check(&h.session_id)?;
-            ensure!(
-                request.action == Action::Commit && core.alive() && host.alive(),
-                "invalid commit"
-            );
-            active = true;
-            // Once committed, keep serving even if stdout closes before ACTIVE is read.
-            let _ = ipc::send(h, "active");
-            continue;
+        ensure!(result == commit_index, "tray thread exited");
+        handles.pop();
+        let (_, rx) = commit.take().context("unexpected commit")?;
+        let request: Request = rx.recv()??;
+        request.check(&h.session_id)?;
+        ensure!(
+            request.action == Action::Commit && core.alive() && host.alive(),
+            "invalid commit"
+        );
+        if let Some(ui) = &ui {
+            ui.state.store(ACTIVE, Ordering::Release);
         }
-        let mut msg = MSG::default();
-        unsafe {
-            if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
-                continue;
-            }
-            match (msg.message, win.as_ref()) {
-                (WM_QUIT, _) => return Ok(()),
-                (PROBE, Some(_)) => probed = true,
-                (RESTORE, Some(win)) => {
-                    let _ = win.add();
-                }
-                (MOUSE, Some(win)) if active => match msg.lParam as u32 {
-                    WM_LBUTTONDBLCLK => launch_id(app, tray, &tray.double_click),
-                    WM_RBUTTONUP => {
-                        if let Some(item) = win.choose().and_then(|i| tray.menu.get(i)) {
-                            launch(app, item)
-                        }
-                    }
-                    _ => (),
-                },
-                _ => {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-        }
+        // Once committed, keep serving even if stdout closes before ACTIVE is read.
+        let _ = ipc::send(h, "active");
     }
 }

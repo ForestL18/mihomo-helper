@@ -49,7 +49,7 @@ pub fn send(h: &Hello, kind: &str) -> Result<()> {
     Ok(())
 }
 
-// The UI thread pumps messages during the commit deadline.
+// Wake the lifecycle thread without blocking the tray message loop.
 pub struct Signal(Arc<OwnedHandle>);
 impl Signal {
     fn new() -> Result<Self> {

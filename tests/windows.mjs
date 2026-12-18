@@ -20,10 +20,19 @@ const core = start()
 const pid = String(core.pid)
 const exit = (child) => (child.exitCode === null ? once(child, 'exit') : [child.exitCode])
 const send = (child, obj) => child.stdin.write(JSON.stringify(obj) + '\n')
+function openMenu(session) {
+  execFileSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-Command', readFileSync('tests/open-menu.ps1', 'utf8'),
+  ], {
+    env: { ...process.env, TEST_HELPER_PID: String(session.helperPid) },
+    windowsHide: true,
+    timeout: 10000,
+  })
+}
 const timeout = setTimeout(() => {
   core.kill()
   process.exit(1)
-}, 45000)
+}, 65000)
 let child
 async function test() {
   assert.equal(run('--version'), 'mihomo-helper 0.2.3')
@@ -42,6 +51,7 @@ async function test() {
   }
   assert.equal(run('inspect', pid), stamp)
   console.log('all four retired commands rejected without affecting the core')
+  assert.equal(spawnSync(helper, ['inspect', '0']).status, 2)
   assert.equal(spawnSync(helper, ['stop-core', pid, '']).status, 4)
   assert.equal(spawnSync(helper, ['stop-core', pid, '0000000000000000']).status, 4)
   assert.equal(spawnSync(helper, ['inspect', String(process.pid)]).status, 4)
@@ -59,6 +69,8 @@ async function test() {
     const gone = exit(second)
     run('stop-core', secondPid, secondStamp)
     await gone
+    assert.equal(spawnSync(helper, ['inspect', secondPid]).status, 7)
+    assert.equal(spawnSync(helper, ['stop-core', secondPid, secondStamp]).status, 7)
     assert.equal(run('inspect', pid), stamp)
   } finally {
     second.kill()
@@ -166,10 +178,11 @@ async function test() {
   )
   await assert.rejects(handoff(helper, prepare(helper, core.pid, id, tray), async () => {}))
   await assert.rejects(control({ ...session, sessionId: 'wrong' }, 'release'))
+  openMenu(session)
   await control(session, 'status')
   await control(session, 'release')
   assert.equal(run('inspect', pid), stamp)
-  console.log('handoff, reconnect, session isolation and release without restart passed')
+  console.log('status and release with open menu preserved the original core')
   const next = await handoff(
     helper,
     prepare(helper, core.pid, id + '-exit', tray),
@@ -177,6 +190,7 @@ async function test() {
       await assert.rejects(control(pending, 'release'), /pending/)
     },
   )
+  openMenu(next)
   await control(next, 'status')
   console.log('early release refused and pipe remains responsive')
   const gone = exit(core)
@@ -192,7 +206,7 @@ async function test() {
     await new Promise((r) => setTimeout(r, 50))
   }
   assert.throws(() => process.kill(next.helperPid, 0))
-  console.log('core exit signaled the helper')
+  console.log('core exit dismissed the menu and stopped the helper')
 }
 try {
   await test()
