@@ -35,7 +35,7 @@ const timeout = setTimeout(() => {
 }, 65000)
 let child
 async function test() {
-  assert.equal(run('--version'), 'mihomo-helper 0.2.3')
+  assert.equal(run('--version'), 'mihomo-helper 0.2.4')
   const hello = prepare(helper, core.pid, id, tray)
   const stamp = run('inspect', pid)
   assert.equal(stamp, hello.core.stamp)
