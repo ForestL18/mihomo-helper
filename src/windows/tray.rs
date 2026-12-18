@@ -1,5 +1,8 @@
 use super::*;
-use std::{process::Command, time::Instant};
+use std::{
+    process::{Command, Stdio},
+    time::Instant,
+};
 use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::*, WindowsAndMessaging::*},
@@ -154,7 +157,15 @@ impl Drop for Window {
 
 fn launch(app: &Path, item: &Item) {
     if let Some(dir) = app.parent() {
-        if let Err(e) = Command::new(app).current_dir(dir).args(&item.args).spawn() {
+        // The handshake pipes belong to the previous host, which has already exited.
+        if let Err(e) = Command::new(app)
+            .current_dir(dir)
+            .args(&item.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
             eprintln!("cannot open host: {e}");
         }
     }

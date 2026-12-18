@@ -1,6 +1,6 @@
 [package]
 name = "mihomo-helper"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Windows tray and process handoff for Mihomo clients"
 

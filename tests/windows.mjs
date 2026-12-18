@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import { resolve } from 'node:path'
 import { prepare, handoff, control } from '../examples/client.mjs'
@@ -24,7 +26,7 @@ const timeout = setTimeout(() => {
 }, 45000)
 let child
 async function test() {
-  assert.equal(run('--version'), 'mihomo-helper 0.2.2')
+  assert.equal(run('--version'), 'mihomo-helper 0.2.3')
   const hello = prepare(helper, core.pid, id, tray)
   const stamp = run('inspect', pid)
   assert.equal(stamp, hello.core.stamp)
@@ -79,6 +81,31 @@ async function test() {
   await control(hidden, 'release')
   assert.equal(run('inspect', pid), stamp)
   console.log('hidden handoff and release preserved the original core')
+  // Exercise the same launch path used by a tray click after the host closes its pipes.
+  const marker = resolve('fixture', id + '-relaunch.txt')
+  const disposable = start()
+  try {
+    const probe = {
+      ...tray,
+      hidden: true,
+      onCoreExit: 'show',
+      menu: [{ id: 'show', label: 'Open', args: [resolve('tests/relaunch.mjs'), marker] }],
+    }
+    const session = await handoff(
+      helper,
+      prepare(helper, disposable.pid, id + '-relaunch', probe),
+      async () => {},
+    )
+    const gone = exit(disposable)
+    run('stop-core', String(disposable.pid), session.core.stamp)
+    await gone
+    for (let i = 0; i < 100 && !existsSync(marker); i++) await delay(50)
+    assert.equal(readFileSync(marker, 'utf8'), 'ok')
+    console.log('relaunched host can write logs after the handoff pipes close')
+  } finally {
+    disposable.kill()
+    rmSync(marker, { force: true })
+  }
   if (process.argv.includes('--no-shell')) {
     const result = spawnSync(helper, ['serve'], {
       input: JSON.stringify(hello) + '\n',
