@@ -26,10 +26,11 @@ jobs:
           cargo build --locked
       - name: Test Windows handoff with a disposable core
         run: |
-          New-Item -ItemType Directory fixture/files,fixture/sidecar
+          New-Item -ItemType Directory fixture/files,fixture/engine,other-client
           Copy-Item target/debug/mihomo-helper.exe fixture/files/
           Copy-Item (Get-Command node).Source fixture/host.exe
-          Copy-Item (Get-Command node).Source fixture/sidecar/mihomo.exe
+          Copy-Item (Get-Command node).Source fixture/engine/mihomo.exe
+          Copy-Item (Get-Command node).Source other-client/mihomo.exe
           ./fixture/host.exe tests/windows.mjs
       - name: Build release binaries
         shell: bash
@@ -67,10 +68,11 @@ jobs:
           path: dist
       - name: Smoke test native Windows ARM64
         run: |
-          New-Item -ItemType Directory fixture/files,fixture/sidecar
+          New-Item -ItemType Directory fixture/files,fixture/engine,other-client
           Copy-Item dist/mihomo-helper-windows-arm64.exe fixture/files/mihomo-helper.exe
           Copy-Item (Get-Command node).Source fixture/host.exe
-          Copy-Item (Get-Command node).Source fixture/sidecar/mihomo.exe
+          Copy-Item (Get-Command node).Source fixture/engine/mihomo.exe
+          Copy-Item (Get-Command node).Source other-client/mihomo.exe
           ./tests/arm64.ps1
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -90,4 +92,5 @@ jobs:
         run: |
           test "$(sed -n 's/^version = "\(.*\)"$/v\1/p' Cargo.toml)" = "$GITHUB_REF_NAME"
           (cd dist && sha256sum -c SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "mihomo-helper $GITHUB_REF_NAME" --notes-file CHANGELOG.md dist/*
+          awk 'NR > 1 && /^## / { exit } { print }' CHANGELOG.md > RELEASE.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "mihomo-helper $GITHUB_REF_NAME" --notes-file RELEASE.md dist/*

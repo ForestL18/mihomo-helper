@@ -14,8 +14,7 @@ const tray = {
   menu: [{ id: 'show', label: '显示', args: [] }],
   doubleClick: 'show',
 }
-const start = () =>
-  spawn(resolve('fixture/sidecar/mihomo.exe'), ['-e', 'setInterval(()=>{},60000)'])
+const start = () => spawn(resolve('fixture/engine/mihomo.exe'), ['-e', 'setInterval(()=>{},60000)'])
 const core = start()
 const pid = String(core.pid)
 const exit = (child) => (child.exitCode === null ? once(child, 'exit') : [child.exitCode])
@@ -26,14 +25,41 @@ const timeout = setTimeout(() => {
 }, 45000)
 let child
 async function test() {
-  assert.equal(run('--version'), 'mihomo-helper 0.2.0')
+  assert.equal(run('--version'), 'mihomo-helper 0.2.1')
   run('trim')
   const hello = prepare(helper, core.pid, id, tray)
   const stamp = run('identify', pid)
   assert.equal(stamp, hello.core.stamp)
   assert.equal(spawnSync(helper, ['stop', pid, '0000000000000000']).status, 4)
   assert.equal(spawnSync(helper, ['inspect', String(process.pid)]).status, 4)
-  console.log('process identity and stale stamp checks passed')
+  // A matching filename outside the host installation must not confer authority.
+  const foreign = spawn(resolve('other-client/mihomo.exe'), ['-e', 'setInterval(()=>{},60000)'])
+  try {
+    assert.equal(spawnSync(helper, ['identify', String(foreign.pid)]).status, 4)
+  } finally {
+    foreign.kill()
+  }
+  const second = start()
+  try {
+    const secondPid = String(second.pid)
+    const secondStamp = run('identify', secondPid)
+    const gone = exit(second)
+    run('stop', secondPid, secondStamp)
+    await gone
+    assert.equal(run('identify', pid), stamp)
+  } finally {
+    second.kill()
+  }
+  const invalid = spawnSync(helper, [
+    'tray',
+    pid,
+    stamp,
+    'unused',
+    '--tray-json',
+    JSON.stringify({ ...tray, program: 'other.exe' }),
+  ])
+  assert.equal(invalid.status, 2)
+  console.log('generic identity, stop, install boundary and menu validation passed')
   if (process.argv.includes('--no-shell')) {
     const result = spawnSync(helper, ['serve'], {
       input: JSON.stringify(hello) + '\n',
@@ -50,18 +76,21 @@ async function test() {
     console.log('ARM64 tray failure rolled back, original core preserved until explicit stop')
     return
   }
-  const marker = resolve('fixture/light-core.json')
-  writeFileSync(marker, '{}')
-  child = spawn(helper, ['tray', pid, stamp, marker, 'zh-CN'], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-  })
-  assert.equal(
-    String((await Promise.race([once(child.stdout, 'data'), once(child, 'exit')]))[0]).trim(),
-    'ready',
-  )
-  unlinkSync(marker)
-  assert.equal((await exit(child))[0], 0)
-  console.log('legacy tray and marker removal passed')
+  const marker = resolve('fixture/session.json')
+  for (const options of [['zh-CN'], ['--tray-json', JSON.stringify(tray)]]) {
+    writeFileSync(marker, '{}')
+    child = spawn(helper, ['tray', pid, stamp, marker, ...options], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    assert.equal(
+      String((await Promise.race([once(child.stdout, 'data'), once(child, 'exit')]))[0]).trim(),
+      'ready',
+    )
+    unlinkSync(marker)
+    assert.equal((await exit(child))[0], 0)
+    assert.equal(run('identify', pid), stamp)
+  }
+  console.log('default and client-defined legacy tray and marker removal passed')
   for (const mode of ['wrong-session', 'abort', 'timeout']) {
     child = spawn(helper, ['serve'], { stdio: ['pipe', 'pipe', 'inherit'] })
     const lines = createInterface({ input: child.stdout })

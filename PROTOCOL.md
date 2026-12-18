@@ -76,3 +76,9 @@ Helper 确认宿主与内核仍存活后切换为 active，输出与 ready 同�
 data 使用外层 JSON 解码得到的完整字符串，验证前不要重新序列化。其字段与标准输出响应一致，省略 sessionId。交接未提交时，两种请求均返回 pending。提交后 status 返回 active，release 移除托盘并返回 released，随后 Helper 退出，内核继续运行。命名管道不接受终止进程或执行命令的指令。
 
 完整互操作实现见 [client.mjs](examples/client.mjs)。旧版 `tray` 命令独立使用文件标记和单行回执，不创建命名管道。
+
+## 3. 兼容命令
+
+`identify PID`、`stop PID STAMP` 是 `inspect`、`stop-core` 的别名。宿主须直接启动 Helper，内核文件须位于宿主目录或其子目录内。PID、创建时间、用户名对应的 SID、Windows 会话和内核文件名校验沿用新版规则。`trim` 只对直接父进程操作。
+
+`tray PID STAMP MARKER [LANG] [--tray-json JSON]` 保留原有的单行回执和标记文件生命周期。MARKER 是已存在的文件路径。LANG 仅为兼容旧调用保留，宿主负责本地化。JSON 是单个命令行参数，内容为上文 hello 中的 tray 对象，字段和校验规则相同。不要在参数中放置密钥。菜单只允许向直接父进程对应的可执行文件传参。自定义配置省略 onCoreExit 时内核结束后直接退出。未提供 JSON 时显示宿主程序名，以空参数唤起宿主。Windows 的命令行总长度另有限制，大型配置应使用 serve。

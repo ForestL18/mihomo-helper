@@ -165,18 +165,21 @@ fn launch_id(app: &Path, t: &Tray, id: &str) {
     }
 }
 
-pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>) -> Result<()> {
+pub enum Handoff<'a> {
+    Protocol(&'a Hello),
+    Marker(&'a Tray, legacy::Watch),
+}
+
+pub fn run(host: Process, core: Process, handoff: Handoff<'_>) -> Result<()> {
     let app = host.path.as_path();
-    let control = if watch.is_none() {
-        Some(ipc::listen(
-            &h.app_id,
-            h.session_id.clone(),
-            host.path.clone(),
-        )?)
-    } else {
-        None
+    let (tray, watch, session) = match handoff {
+        Handoff::Protocol(h) => {
+            let control = ipc::listen(&h.app_id, h.session_id.clone(), host.path.clone())?;
+            (&h.tray, None, Some((h, control)))
+        }
+        Handoff::Marker(t, watch) => (t, Some(watch), None),
     };
-    let win = Window::create(&h.tray, app)?;
+    let win = Window::create(tray, app)?;
     let mut active = false;
     let mut commit: Option<(ipc::Signal, std::sync::mpsc::Receiver<Result<Request>>)> = None;
     let mut deadline = Instant::now() + Duration::from_secs(5);
@@ -185,7 +188,7 @@ pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>)
         if let Some(w) = &watch {
             handles.push(w.handle)
         }
-        if let Some(c) = &control {
+        if let Some((_, c)) = &session {
             handles.push(c.signal.raw())
         }
         if let Some((event, _)) = &commit {
@@ -214,8 +217,8 @@ pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>)
         );
         if result == 0 {
             if active && watch.as_ref().is_none_or(|w| w.present()) {
-                if let Some(id) = &h.tray.on_core_exit {
-                    launch_id(app, &h.tray, id)
+                if let Some(id) = &tray.on_core_exit {
+                    launch_id(app, tray, id)
                 }
             }
             return Ok(());
@@ -225,23 +228,24 @@ pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>)
                 if w.changed()? {
                     return Ok(());
                 }
-            } else if let Some(c) = &control {
+            } else if let Some((h, c)) = &session {
                 let action = c.requests.recv()?;
                 if active && action == Action::Release {
                     drop(win);
-                    let c = control.unwrap();
-                    c.responses.send((ipc::reply(&h, "released"), true))?;
+                    let (h, c) = session.unwrap();
+                    c.responses.send((ipc::reply(h, "released"), true))?;
                     let _ = c.worker.join();
                     return Ok(());
                 }
                 c.responses.send((
-                    ipc::reply(&h, if active { "active" } else { "pending" }),
+                    ipc::reply(h, if active { "active" } else { "pending" }),
                     false,
                 ))?;
             }
             continue;
         }
         if result == 2 && commit.is_some() {
+            let (h, _) = session.as_ref().context("missing handoff session")?;
             let (_, rx) = commit.take().unwrap();
             let request: Request = rx.recv()??;
             request.check(&h.session_id)?;
@@ -251,7 +255,7 @@ pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>)
             );
             active = true;
             // Once committed, keep serving even if stdout closes before ACTIVE is read.
-            let _ = ipc::send(&h, "active");
+            let _ = ipc::send(h, "active");
             continue;
         }
         let mut msg = MSG::default();
@@ -263,10 +267,10 @@ pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>)
                 WM_QUIT => return Ok(()),
                 PROBE if !active && commit.is_none() => {
                     ensure!(host.alive() && core.alive(), "handoff process exited");
-                    if control.is_some() {
+                    if let Some((h, _)) = &session {
                         commit = Some(ipc::commit()?);
                         deadline = Instant::now() + Duration::from_secs(5);
-                        ipc::send(&h, "ready")?;
+                        ipc::send(h, "ready")?;
                     } else {
                         println!("ready");
                         active = true;
@@ -276,9 +280,9 @@ pub fn run(host: Process, core: Process, h: Hello, watch: Option<legacy::Watch>)
                     let _ = win.add();
                 }
                 MOUSE if active => match msg.lParam as u32 {
-                    WM_LBUTTONDBLCLK => launch_id(app, &h.tray, &h.tray.double_click),
+                    WM_LBUTTONDBLCLK => launch_id(app, tray, &tray.double_click),
                     WM_RBUTTONUP => {
-                        if let Some(item) = win.choose().and_then(|i| h.tray.menu.get(i)) {
+                        if let Some(item) = win.choose().and_then(|i| tray.menu.get(i)) {
                             launch(app, item)
                         }
                     }

@@ -64,15 +64,10 @@ pub fn run() -> Result<()> {
             let host = Process::parent(0)?;
             let hello = ipc::hello()?;
             hello.validate()?;
-            let core = Process::core(
-                &hello.core,
-                false,
-                host.path.parent().context(Exit(4))?,
-                false,
-            )?;
-            return tray::run(host, core, hello, None);
+            let core = Process::core(&hello.core, false, &host)?;
+            return tray::run(host, core, tray::Handoff::Protocol(&hello));
         }
-        ("identify" | "inspect", 2) | ("stop" | "stop-core", 3) | ("tray", 5) => (),
+        ("identify" | "inspect", 2) | ("stop" | "stop-core", 3) | ("tray", 4..=7) => (),
         _ => bail!(Exit(2)),
     }
     let identity = Core {
@@ -82,21 +77,9 @@ pub fn run() -> Result<()> {
     if a.len() > 2 && identity.stamp.len() != 16 {
         bail!(Exit(4))
     }
-    let legacy = !matches!(cmd, "inspect" | "stop-core");
-    let root = if legacy {
-        std::env::current_exe()?
-            .parent()
-            .context(Exit(4))?
-            .join("../sidecar")
-    } else {
-        Process::parent(0)?
-            .path
-            .parent()
-            .context(Exit(4))?
-            .to_owned()
-    };
+    let host = Process::parent(0)?;
     let stop = matches!(cmd, "stop" | "stop-core");
-    let core = Process::core(&identity, stop, &root, legacy).map_err(|e| {
+    let core = Process::core(&identity, stop, &host).map_err(|e| {
         if e.is::<Exit>() {
             e
         } else {
@@ -112,13 +95,10 @@ pub fn run() -> Result<()> {
             }
         }
     } else if cmd == "tray" {
-        let host = Process::parent(0)?;
-        tray::run(
-            host,
-            core,
-            legacy::config(identity, &a[4]),
-            Some(legacy::Watch::new(Path::new(&a[3]))?),
-        )?;
+        let name = host.path.file_stem().context(Exit(4))?.to_string_lossy();
+        let config = Tray::from_cli(&name, &a[4..]).context(Exit(2))?;
+        let marker = legacy::Watch::new(Path::new(&a[3]))?;
+        tray::run(host, core, tray::Handoff::Marker(&config, marker))?;
     } else {
         println!("{}", core.stamp);
     }

@@ -114,9 +114,9 @@ impl Process {
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
 
-    pub fn core(identity: &Core, stop: bool, root: &Path, legacy: bool) -> Result<Self> {
+    pub fn core(identity: &Core, stop: bool, host: &Process) -> Result<Self> {
         let p = Self::open(identity.pid, if stop { PROCESS_TERMINATE } else { 0 })?;
-        let dir = root.canonicalize()?;
+        let dir = host.path.parent().context(Exit(4))?.canonicalize()?;
         let path = p.path.canonicalize()?;
         let name = path
             .file_name()
@@ -128,11 +128,7 @@ impl Process {
             "unexpected core name"
         );
         ensure!(
-            if legacy {
-                path.parent() == Some(&dir)
-            } else {
-                dir.parent().is_some() && path.starts_with(&dir)
-            },
+            dir.parent().is_some() && path.starts_with(&dir),
             "core outside application directory"
         );
         ensure!(

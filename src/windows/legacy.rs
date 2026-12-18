@@ -1,49 +1,6 @@
-// v0.1 Party adapter. Directory notifications replace the old one-second timer.
+// Marker-based handoff for clients using the original tray command.
 use super::*;
 use windows_sys::Win32::Storage::FileSystem::*;
-
-pub fn config(core: Core, lang: &str) -> Hello {
-    let labels = if lang == "zh-CN" {
-        [
-            "打开 Mihomo Party",
-            "系统代理…",
-            "虚拟网卡…",
-            "连接…",
-            "设置…",
-        ]
-    } else {
-        [
-            "Open Mihomo Party",
-            "System proxy…",
-            "TUN…",
-            "Connections…",
-            "Settings…",
-        ]
-    };
-    let menu = ["proxies", "sysproxy", "tun", "connections", "settings"]
-        .into_iter()
-        .zip(labels)
-        .map(|(id, label)| Item {
-            id: id.into(),
-            label: label.into(),
-            args: vec![format!("--light-page={id}")],
-        })
-        .collect();
-    Hello {
-        core,
-        version: 0,
-        kind: "legacy".into(),
-        app_id: String::new(),
-        session_id: String::new(),
-        tray: Tray {
-            tooltip: "Mihomo Party".into(),
-            menu,
-            double_click: "proxies".into(),
-            on_core_exit: Some("proxies".into()),
-            icon: None,
-        },
-    }
-}
 
 pub struct Watch {
     pub handle: HANDLE,
