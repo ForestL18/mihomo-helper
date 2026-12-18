@@ -25,7 +25,7 @@ const timeout = setTimeout(() => {
   process.exit(1)
 }, 45000)
 let child
-try {
+async function test() {
   assert.equal(run('--version'), 'mihomo-helper 0.2.0')
   run('trim')
   const hello = prepare(helper, core.pid, id, tray)
@@ -34,12 +34,31 @@ try {
   assert.equal(spawnSync(helper, ['stop', pid, '0000000000000000']).status, 4)
   assert.equal(spawnSync(helper, ['inspect', String(process.pid)]).status, 4)
   console.log('process identity and stale stamp checks passed')
+  if (process.argv.includes('--no-shell')) {
+    const result = spawnSync(helper, ['serve'], {
+      input: JSON.stringify(hello) + '\n',
+      encoding: 'utf8',
+      timeout: 7000,
+    })
+    assert.equal(result.status, 6)
+    assert.match(result.stderr, /register tray icon/)
+    assert.equal(result.stdout, '')
+    assert.equal(run('inspect', pid), stamp)
+    const gone = exit(core)
+    run('stop-core', pid, stamp)
+    await gone
+    console.log('ARM64 tray failure rolled back, original core preserved until explicit stop')
+    return
+  }
   const marker = resolve('fixture/light-core.json')
   writeFileSync(marker, '{}')
   child = spawn(helper, ['tray', pid, stamp, marker, 'zh-CN'], {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
-  assert.equal(String((await once(child.stdout, 'data'))[0]).trim(), 'ready')
+  assert.equal(
+    String((await Promise.race([once(child.stdout, 'data'), once(child, 'exit')]))[0]).trim(),
+    'ready',
+  )
   unlinkSync(marker)
   assert.equal((await exit(child))[0], 0)
   console.log('legacy tray and marker removal passed')
@@ -114,6 +133,9 @@ try {
   }
   assert.throws(() => process.kill(next.helperPid, 0))
   console.log('core exit signaled the helper')
+}
+try {
+  await test()
 } finally {
   clearTimeout(timeout)
   child?.kill()
